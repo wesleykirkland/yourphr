@@ -148,7 +148,7 @@ export interface SourcesOptions {
    */
   debugEnabled?: () => boolean;
   /**
-   * Whether an admin may ask a source's FHIR server one read-only question with its token
+   * Whether a source's owner may ask its FHIR server one read-only question with its token
    * (`debug-probe`) and read why each document was not fetched (`debug-documents`) — for finding
    * out what a provider will serve (yourphr#280). Off unless yourphr.debug.source-probe.enabled.
    */
@@ -1109,7 +1109,7 @@ export class SourcesManager extends BaseManager {
    */
   async debugProbe(ctx: ApiContext, publicId: string, target: string, accept: string, now = Math.floor(Date.now() / 1000)): Promise<Record<string, unknown> | undefined> {
     if (this.options.debugProbes?.() !== true) throw new ApiError(404, 'source probes are off (yourphr.debug.source-probe.enabled)');
-    if (!ctx.can('admin-read')) throw new ApiError(403, 'admin role required');
+    if (ctx.viaToken) throw new ApiError(403, 'not through an agent token: sign in as the source\'s owner');
     const s = await this.get(ctx, publicId);
     if (!s) return undefined;
     if (s.fhirBaseUrl === '' || s.accessToken === '') throw new ApiError(409, 'this source has no FHIR server or token to ask');
@@ -1128,7 +1128,7 @@ export class SourcesManager extends BaseManager {
   /** Debug only: every document of a source and where it stands, with the provider's reason (yourphr#776). */
   async debugDocuments(ctx: ApiContext, publicId: string): Promise<DocumentStatus[] | undefined> {
     if (this.options.debugProbes?.() !== true) throw new ApiError(404, 'source probes are off (yourphr.debug.source-probe.enabled)');
-    if (!ctx.can('admin-read')) throw new ApiError(403, 'admin role required');
+    if (ctx.viaToken) throw new ApiError(403, 'not through an agent token: sign in as the source\'s owner');
     const s = await this.get(ctx, publicId);
     return s ? [...(await this.provider.documentStatuses(s.id)).values()] : undefined;
   }

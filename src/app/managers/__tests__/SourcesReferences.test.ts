@@ -194,7 +194,7 @@ describe('the reference pass (yourphr#280)', () => {
 });
 
 describe('debug probes of a source (yourphr#280)', () => {
-  const admin = (): ApiContext => ApiContext.from({ username: 'alice', role: 'admin' }, (sources as unknown as { engine: Engine }).engine);
+  const admin = (): ApiContext => alice;
 
   it('keep the token on the source\'s own FHIR server', () => {
     const base = 'https://fhir.example.org/r4';
@@ -207,13 +207,14 @@ describe('debug probes of a source (yourphr#280)', () => {
     expect(probeUrl(base, '')).toBeUndefined();
   });
 
-  it('are off unless configured, and admin only', async () => {
+  it('are off unless configured, and only for the source\'s owner', async () => {
     await sources.add(alice, newSource());
-    await expect(sources.debugProbe(admin(), 'source-1', 'metadata', '', NOW)).rejects.toThrow(/source probes are off/);
+    await expect(sources.debugProbe(alice, 'source-1', 'metadata', '', NOW)).rejects.toThrow(/source probes are off/);
     await boot({ debugProbes: () => true });
     await sources.add(alice, newSource());
-    await expect(sources.debugProbe(alice, 'source-1', 'metadata', '', NOW)).rejects.toThrow(/admin role required/);
-    await expect(sources.debugDocuments(alice, 'source-1')).rejects.toThrow(/admin role required/);
+    const bob = ApiContext.from({ username: 'bob', role: 'admin' }, (sources as unknown as { engine: Engine }).engine);
+    expect(await sources.debugProbe(bob, 'source-1', 'metadata', '', NOW)).toBeUndefined(); // not his source
+    expect(await sources.debugDocuments(bob, 'source-1')).toBeUndefined();
   });
 
   it('answer with the provider\'s body, as text or base64, and refuse an expired token or another host', async () => {

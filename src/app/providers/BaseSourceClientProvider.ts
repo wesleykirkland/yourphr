@@ -126,6 +126,14 @@ export abstract class BaseSourceClientProvider {
   async readReferenced(_source: ConnectedSource, _accessToken: string, _writer: RecordsWriter, _type: string, _id: string): Promise<FetchReport> {
     throw new SourceClientError('unavailable', 'this source client cannot read a record by id');
   }
+
+  /**
+   * Debug only (yourphr#280): one GET of `{base}/{pathAndQuery}` with the source's token, answered as
+   * status and raw body. Nothing is stored. Never throws for an HTTP status.
+   */
+  async probe(_source: ConnectedSource, _accessToken: string, _pathAndQuery: string): Promise<{ status: number; body: string }> {
+    throw new SourceClientError('unavailable', 'this source client cannot probe');
+  }
 }
 
 /** The inert default: nothing is reached, and every attempt says so rather than pretending. */

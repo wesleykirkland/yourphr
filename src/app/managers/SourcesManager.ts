@@ -73,7 +73,7 @@ import type { EventBus } from '../../events/index.js';
 import { providerRequiresLegalConsent } from '../../account/index.js';
 import { emptySyncReport, storeEntries } from '../../sync/index.js';
 import { documentSummary, fetchDocuments, type DocumentPassReport } from '../../sync/documents.js';
-import { ATTACHMENT_OWNER_TYPES, FhirHttpError, REFERENCED_TYPES, attachmentRefs, decodeCapability, encodeCapability, grantsRead, narrowTypes, referencedRecords, type AttachmentRef } from '../../sources/index.js';
+import { ATTACHMENT_OWNER_TYPES, FhirHttpError, REFERENCED_TYPES, athenaPractice, attachmentRefs, decodeCapability, encodeCapability, grantsRead, idFamily, narrowTypes, probePaths, referencedRecords, summarizeProbe, type AttachmentRef } from '../../sources/index.js';
 import { resourceTypesFromScopes } from '../../migrate/index.js';
 import { UploadFormatError, isCdaDocument, parseFhirUpload, patientOf, type ParsedUpload } from '../../upload/index.js';
 import { isZip, readZip } from '../../upload/zip.js';
@@ -141,6 +141,12 @@ export interface SourcesOptions {
   log?: (line: string) => void;
   /** Lines only an operator chasing a problem wants (yourphr.log.level = debug): one per referenced read. */
   debug?: (line: string) => void;
+  /**
+   * Whether debug lines are being written now (the level can change at runtime). When they are, a
+   * referenced read refused with 404 is followed by a few other ways of asking (yourphr#280), once
+   * per type and id family, and what each answers is logged. Nothing a probe returns is stored.
+   */
+  debugEnabled?: () => boolean;
   events?: EventBus;
   /**
    * Formats an upload is converted FROM before import (yourphr#735) — ngdpbase's ImportManager
@@ -1019,6 +1025,8 @@ export class SourcesManager extends BaseManager {
     let firstRefusal = '';
     // "Location 404" -> how many: whether a provider refuses a whole type or only some ids.
     const refusals = new Map<string, number>();
+    const probing = this.options.debugEnabled?.() === true;
+    const probed = new Set<string>();
     try {
       // The records that name others, plus the referenced records already held: a Location read on
       // an earlier sync (the budget ran out) still has its organization to follow.
@@ -1056,6 +1064,19 @@ export class SourcesManager extends BaseManager {
               const bucket = `${ref.type} ${status}`;
               refusals.set(bucket, (refusals.get(bucket) ?? 0) + 1);
               if (!firstRefusal) firstRefusal = `${key}: ${(err as Error).message.slice(0, 200)}`;
+              const family = idFamily(ref.type, ref.id);
+              if (probing && err instanceof FhirHttpError && err.status === 404 && !probed.has(family)) {
+                probed.add(family);
+                const practice = athenaPractice(owner.id ?? '') ?? athenaPractice(ref.id);
+                for (const path of probePaths(ref.type, ref.id, practice)) {
+                  try {
+                    const answer = await this.client.probe(source, accessToken, path);
+                    this.debug(`${tag}: probe ${family}: GET ${path} -> ${summarizeProbe(answer.status, answer.body)}`);
+                  } catch (probeErr) {
+                    this.debug(`${tag}: probe ${family}: GET ${path} -> ${(probeErr as Error).message.slice(0, 200)}`);
+                  }
+                }
+              }
             }
           }
         }

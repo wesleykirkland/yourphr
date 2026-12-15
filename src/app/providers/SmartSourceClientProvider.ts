@@ -5,7 +5,7 @@ import {
   type AttachmentRef, type ClientKey, type Endpoints, type SmartConfig, type SourceCapability,
 } from '../../sources/index.js';
 import { BaseSourceClientProvider, SourceClientError, type AuthorizationResult, type AuthorizationStart, type FetchReport, type RefreshedTokens, type SmartApp } from './BaseSourceClientProvider.js';
-import type { EgressPolicy, Transport } from '../../http/index.js';
+import { OutboundHttp, type EgressPolicy, type Transport } from '../../http/index.js';
 import type { ConnectedSource } from './BaseSourcesProvider.js';
 import type { RecordsWriter } from './BaseRecordsProvider.js';
 import type { Binary } from '@medplum/fhirtypes';
@@ -162,6 +162,12 @@ export class SmartSourceClientProvider extends BaseSourceClientProvider {
   override async readReferenced(source: ConnectedSource, accessToken: string, writer: RecordsWriter, type: string, id: string): Promise<FetchReport> {
     const one = await syncResource(`${source.fhirBaseUrl}/${type}/${encodeURIComponent(id)}`, { writer, accessToken, policy: this.options.policy, transport: this.options.transport });
     return { received: one.received, created: one.created, updated: one.updated, unchanged: one.unchanged, pages: one.pages };
+  }
+
+  override async probe(source: ConnectedSource, accessToken: string, pathAndQuery: string): Promise<{ status: number; body: string }> {
+    const http = new OutboundHttp({ policy: this.options.policy, transport: this.options.transport });
+    const r = await http.get(`${source.fhirBaseUrl}/${pathAndQuery}`, { headers: { authorization: `Bearer ${accessToken}`, accept: 'application/fhir+json' } });
+    return { status: r.status, body: r.body.toString('utf8') };
   }
 
   async fetchDocument(_source: ConnectedSource, accessToken: string, ref: AttachmentRef, maxBytes: number): Promise<Binary> {

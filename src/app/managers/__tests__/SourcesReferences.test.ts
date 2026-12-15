@@ -55,6 +55,11 @@ class ReferenceClient extends BaseSourceClientProvider {
     return { received: 1, created: 1, updated: 0, pages: 1 };
   }
   refuseToken = false;
+  probes: string[] = [];
+  override async probe(_source: ConnectedSource, _token: string, path: string): Promise<{ status: number; body: string }> {
+    this.probes.push(path);
+    return { status: 200, body: JSON.stringify({ resourceType: 'Bundle', total: 0, entry: [] }) };
+  }
   override async readReferenced(_source: ConnectedSource, _token: string, writer: RecordsWriter, type: string, id: string): Promise<FetchReport> {
     this.reads.push(`${type}/${id}`);
     if (this.refuseToken) throw new FhirHttpError(401, 'HTTP 401');
@@ -122,6 +127,22 @@ describe('the reference pass (yourphr#280)', () => {
     debug.length = 0;
     await sources.syncNow(alice, 'source-1', NOW + 900);
     expect(debug).toContainEqual(expect.stringMatching(/1 remembered as unreadable from earlier syncs/));
+  });
+
+  it('at debug, a 404 is followed by other ways of asking, once per id family, and nothing they return is stored', async () => {
+    const debug: string[] = [];
+    await boot({ debug: (l) => debug.push(l), debugEnabled: () => true });
+    client.served.delete('Practitioner/pr-1'); // two families, pr-# and gone: each probed once
+    await sources.add(alice, newSource());
+    await sources.syncNow(alice, 'source-1', NOW);
+    expect(client.probes.sort()).toEqual(['Practitioner?_id=gone', 'Practitioner?_id=pr-1']);
+    expect(debug).toContainEqual(expect.stringMatching(/probe Practitioner\/pr-#: GET Practitioner\?_id=pr-1 -> 200 Bundle total=0 entries=0/));
+    expect(await held('Practitioner')).toEqual([]);
+
+    await boot({ debug: () => undefined, debugEnabled: () => false });
+    await sources.add(alice, newSource());
+    await sources.syncNow(alice, 'source-1', NOW);
+    expect(client.probes).toEqual([]); // not at info
   });
 
   it('a re-sync reads nothing it holds, and does not ask again for what was refused', async () => {

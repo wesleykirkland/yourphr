@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { grantsRead, referencedRecord, referencedRecords } from '../references.js';
+import { athenaPractice, grantsRead, idFamily, probePaths, referencedRecord, referencedRecords, summarizeProbe } from '../references.js';
 
 const BASE = 'https://fhir.example.org/r4';
 
@@ -35,5 +35,37 @@ describe('referenced records (yourphr#280)', () => {
     expect(grantsRead('patient/Organization.rs', 'Organization')).toBe(true);
     expect(grantsRead('patient/Observation.read', 'Practitioner')).toBe(false);
     expect(grantsRead('', 'Practitioner')).toBe(true);
+  });
+});
+
+describe('probing a refused reference (yourphr#280, debug only)', () => {
+  it('asks by _id, and with athena\'s ah-practice when the ids carry a practice', () => {
+    expect(probePaths('Practitioner', 'pr-1', undefined)).toEqual(['Practitioner?_id=pr-1']);
+    const ah = 'ah-practice=Organization%2Fa-1.Practice-195900';
+    expect(probePaths('Practitioner', 'a-195900.Provider-1', '195900')).toEqual([
+      'Practitioner?_id=a-195900.Provider-1',
+      `Practitioner?_id=a-195900.Provider-1&${ah}`,
+      `Practitioner/a-195900.Provider-1?${ah}`,
+      `Practitioner?${ah}&_count=5`,
+    ]);
+  });
+
+  it('finds the practice in an athena id, not in the shared a-1 namespace', () => {
+    expect(athenaPractice('a-195900.encounter-9')).toBe('195900');
+    expect(athenaPractice('a-1.Practice-195900')).toBeUndefined();
+    expect(athenaPractice('12345')).toBeUndefined();
+  });
+
+  it('groups ids by family, numbers taken out', () => {
+    expect(idFamily('Practitioner', 'a-195900.Provider-26')).toBe('Practitioner/a-#.Provider-#');
+    expect(idFamily('Practitioner', 'a-1.CP-99')).toBe('Practitioner/a-#.CP-#');
+  });
+
+  it('sums up a record, a bundle, an OperationOutcome and a body that is not JSON', () => {
+    expect(summarizeProbe(200, JSON.stringify({ resourceType: 'Practitioner', id: 'p1', name: [{ given: ['Pat'], family: 'Synthetic' }] }))).toBe('200 Practitioner/p1 "Pat Synthetic"');
+    expect(summarizeProbe(200, JSON.stringify({ resourceType: 'Bundle', total: 2, entry: [{ resource: { resourceType: 'Location', id: 'l1', name: 'Synthetic Clinic' } }, { resource: { resourceType: 'Location', id: 'l2' } }] }))).toBe('200 Bundle total=2 entries=2 first=Location/l1 "Synthetic Clinic"');
+    expect(summarizeProbe(200, JSON.stringify({ resourceType: 'Bundle', entry: [] }))).toBe('200 Bundle total=? entries=0');
+    expect(summarizeProbe(404, JSON.stringify({ resourceType: 'OperationOutcome', issue: [{ code: 'not-found', details: { text: 'A resource with that id does not exist' } }] }))).toBe('404 OperationOutcome: not-found A resource with that id does not exist');
+    expect(summarizeProbe(400, '<html>nope</html>')).toBe('400 <html>nope</html>');
   });
 });

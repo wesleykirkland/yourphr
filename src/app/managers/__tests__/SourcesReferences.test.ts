@@ -9,7 +9,7 @@ import { Engine } from '../../../framework/Engine.js';
 import { ApiContext } from '../../../framework/ApiContext.js';
 import { RecordsManager } from '../RecordsManager.js';
 import { JobsManager } from '../../../framework/managers/JobsManager.js';
-import { SourcesManager, type NewSource } from '../SourcesManager.js';
+import { SourcesManager, probeUrl, type NewSource } from '../SourcesManager.js';
 import { FakeRecordsProvider } from '../../providers/__tests__/FakeRecordsProvider.js';
 import { FakeJobsProvider } from '../../../framework/providers/__tests__/FakeJobsProvider.js';
 import { FakeSourcesProvider } from '../../providers/__tests__/FakeSourcesProvider.js';
@@ -56,10 +56,13 @@ class ReferenceClient extends BaseSourceClientProvider {
   }
   refuseToken = false;
   probes: string[] = [];
-  override async probe(_source: ConnectedSource, _token: string, path: string): Promise<{ status: number; body: string }> {
-    this.probes.push(path);
-    return { status: 200, body: JSON.stringify({ resourceType: 'Bundle', total: 0, entry: [] }) };
+  override async probe(_source: ConnectedSource, _token: string, url: string, accept = 'application/fhir+json'): Promise<{ status: number; contentType: string; body: Buffer }> {
+    this.probes.push(url.replace('https://fhir.example.org/r4/', ''));
+    this.accepts.push(accept);
+    const body = url.includes('Binary/') ? Buffer.from([0x89, 0x50, 0x4e, 0x47]) : Buffer.from(JSON.stringify({ resourceType: 'Bundle', total: 0, entry: [] }));
+    return { status: 200, contentType: url.includes('Binary/') ? 'image/png' : 'application/fhir+json', body };
   }
+  accepts: string[] = [];
   override async readReferenced(_source: ConnectedSource, _token: string, writer: RecordsWriter, type: string, id: string): Promise<FetchReport> {
     this.reads.push(`${type}/${id}`);
     if (this.refuseToken) throw new FhirHttpError(401, 'HTTP 401');
@@ -187,5 +190,43 @@ describe('the reference pass (yourphr#280)', () => {
     await sources.syncNow(alice, 'source-1', NOW);
     expect(client.reads).toEqual([]);
     expect((await jobs.latest(1))!.error ?? '').not.toContain('referenced records');
+  });
+});
+
+describe('debug probes of a source (yourphr#280)', () => {
+  const admin = (): ApiContext => ApiContext.from({ username: 'alice', role: 'admin' }, (sources as unknown as { engine: Engine }).engine);
+
+  it('keep the token on the source\'s own FHIR server', () => {
+    const base = 'https://fhir.example.org/r4';
+    expect(probeUrl(base, 'DocumentReference?patient=p-1&_count=5')).toBe(`${base}/DocumentReference?patient=p-1&_count=5`);
+    expect(probeUrl(`${base}/`, `${base}/Binary/b-1`)).toBe(`${base}/Binary/b-1`);
+    expect(probeUrl(base, 'https://evil.example.org/r4/Binary/b-1')).toBeUndefined();
+    expect(probeUrl(base, 'https://fhir.example.org/r4x/Binary/b-1')).toBeUndefined();
+    expect(probeUrl(base, '/r4/Binary/b-1')).toBeUndefined();
+    expect(probeUrl(base, 'Binary/../../token')).toBeUndefined();
+    expect(probeUrl(base, '')).toBeUndefined();
+  });
+
+  it('are off unless configured, and admin only', async () => {
+    await sources.add(alice, newSource());
+    await expect(sources.debugProbe(admin(), 'source-1', 'metadata', '', NOW)).rejects.toThrow(/source probes are off/);
+    await boot({ debugProbes: () => true });
+    await sources.add(alice, newSource());
+    await expect(sources.debugProbe(alice, 'source-1', 'metadata', '', NOW)).rejects.toThrow(/admin role required/);
+    await expect(sources.debugDocuments(alice, 'source-1')).rejects.toThrow(/admin role required/);
+  });
+
+  it('answer with the provider\'s body, as text or base64, and refuse an expired token or another host', async () => {
+    await boot({ debugProbes: () => true });
+    await sources.add(alice, newSource());
+    const json = await sources.debugProbe(admin(), 'source-1', 'DocumentReference?patient=p-1', '', NOW);
+    expect(json).toMatchObject({ status: 200, content_type: 'application/fhir+json', body: expect.stringContaining('"Bundle"') });
+    const png = await sources.debugProbe(admin(), 'source-1', 'Binary/b-1', 'image/png', NOW);
+    expect(png).toMatchObject({ status: 200, content_type: 'image/png', bytes: 4, body_base64: 'iVBORw==' });
+    expect(client.accepts).toEqual(['application/fhir+json', 'image/png']);
+    await expect(sources.debugProbe(admin(), 'source-1', 'https://evil.example.org/x', '', NOW)).rejects.toThrow(/not a path or URL under/);
+    await expect(sources.debugProbe(admin(), 'source-1', 'metadata', '', NOW + 200_000)).rejects.toThrow(/sync the source first/);
+    expect(await sources.debugProbe(admin(), 'source-9', 'metadata', '', NOW)).toBeUndefined();
+    expect(await sources.debugDocuments(admin(), 'source-1')).toEqual([]);
   });
 });

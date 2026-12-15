@@ -128,10 +128,11 @@ export abstract class BaseSourceClientProvider {
   }
 
   /**
-   * Debug only (yourphr#280): one GET of `{base}/{pathAndQuery}` with the source's token, answered as
-   * status and raw body. Nothing is stored. Never throws for an HTTP status.
+   * Debug only (yourphr#280): one GET of `url` (on the source's own FHIR server; the caller checks)
+   * with the source's token, answered as status, content type and raw body. Nothing is stored.
+   * Never throws for an HTTP status.
    */
-  async probe(_source: ConnectedSource, _accessToken: string, _pathAndQuery: string): Promise<{ status: number; body: string }> {
+  async probe(_source: ConnectedSource, _accessToken: string, _url: string, _accept = 'application/fhir+json'): Promise<{ status: number; contentType: string; body: Buffer }> {
     throw new SourceClientError('unavailable', 'this source client cannot probe');
   }
 }

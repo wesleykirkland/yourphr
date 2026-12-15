@@ -17,7 +17,7 @@ import { BaseManager, type BackupData } from '../../framework/BaseManager.js';
 import type { Engine } from '../../framework/Engine.js';
 import { ApiContext, ApiError } from '../../framework/ApiContext.js';
 import { backgroundJobShape, type JobRecord } from '../../framework/managers/JobsManager.js';
-import type { BaseSourcesProvider, ConnectedSource, DynamicClient, NewSource } from '../providers/BaseSourcesProvider.js';
+import type { BaseSourcesProvider, ConnectedSource, DocumentStatus, DynamicClient, NewSource } from '../providers/BaseSourcesProvider.js';
 
 /**
  * Go's platform_type for a source nobody syncs: the records the patient writes, and every file
@@ -147,6 +147,12 @@ export interface SourcesOptions {
    * per type and id family, and what each answers is logged. Nothing a probe returns is stored.
    */
   debugEnabled?: () => boolean;
+  /**
+   * Whether an admin may ask a source's FHIR server one read-only question with its token
+   * (`debug-probe`) and read why each document was not fetched (`debug-documents`) — for finding
+   * out what a provider will serve (yourphr#280). Off unless yourphr.debug.source-probe.enabled.
+   */
+  debugProbes?: () => boolean;
   events?: EventBus;
   /**
    * Formats an upload is converted FROM before import (yourphr#735) — ngdpbase's ImportManager
@@ -1070,8 +1076,8 @@ export class SourcesManager extends BaseManager {
                 const practice = athenaPractice(owner.id ?? '') ?? athenaPractice(ref.id);
                 for (const path of probePaths(ref.type, ref.id, practice)) {
                   try {
-                    const answer = await this.client.probe(source, accessToken, path);
-                    this.debug(`${tag}: probe ${family}: GET ${path} -> ${summarizeProbe(answer.status, answer.body)}`);
+                    const answer = await this.client.probe(source, accessToken, `${source.fhirBaseUrl}/${path}`);
+                    this.debug(`${tag}: probe ${family}: GET ${path} -> ${summarizeProbe(answer.status, answer.body.toString('utf8'))}`);
                   } catch (probeErr) {
                     this.debug(`${tag}: probe ${family}: GET ${path} -> ${(probeErr as Error).message.slice(0, 200)}`);
                   }
@@ -1091,6 +1097,40 @@ export class SourcesManager extends BaseManager {
     const byStatus = [...refusals.entries()].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} x${n}`).join(', ');
     if (firstRefusal) this.log(`${tag}: ${refused} refused or missing (${byStatus}), first: ${firstRefusal}`);
     return `referenced records (doctors, places, organizations): ${read} read${refused ? `, ${refused} refused or missing (${byStatus}; first: ${firstRefusal})` : ''}${left ? `, ${left} left for the next sync` : ''}`;
+  }
+
+  /**
+   * Debug only: one GET on the source's own FHIR server with its current token, the answer handed
+   * back as is (yourphr#280) — to find out what a provider serves, not to import. `target` is a
+   * path under the source's FHIR base (`DocumentReference?patient=...`) or an absolute URL under it;
+   * anything else is refused, so the token never leaves for another host. Nothing is stored. The
+   * token is used as stored: an expired one is refused rather than refreshed here, so a probe never
+   * races a sync's refresh — sync the source first.
+   */
+  async debugProbe(ctx: ApiContext, publicId: string, target: string, accept: string, now = Math.floor(Date.now() / 1000)): Promise<Record<string, unknown> | undefined> {
+    if (this.options.debugProbes?.() !== true) throw new ApiError(404, 'source probes are off (yourphr.debug.source-probe.enabled)');
+    if (!ctx.can('admin-read')) throw new ApiError(403, 'admin role required');
+    const s = await this.get(ctx, publicId);
+    if (!s) return undefined;
+    if (s.fhirBaseUrl === '' || s.accessToken === '') throw new ApiError(409, 'this source has no FHIR server or token to ask');
+    if (s.expiresAt < now + 60) throw new ApiError(409, 'the access token has expired or is about to; sync the source first');
+    const url = probeUrl(s.fhirBaseUrl, target);
+    if (!url) throw new ApiError(400, `not a path or URL under ${s.fhirBaseUrl}`);
+    const answer = await this.client.probe(s, s.accessToken, url, accept || 'application/fhir+json');
+    this.log(`debug-probe: ${ctx.actor} GET ${url} -> ${answer.status} (${answer.body.length} bytes)`);
+    const textual = /json|xml|text|html/i.test(answer.contentType);
+    return {
+      url, status: answer.status, content_type: answer.contentType, bytes: answer.body.length,
+      ...(textual ? { body: answer.body.toString('utf8') } : { body_base64: answer.body.toString('base64') }),
+    };
+  }
+
+  /** Debug only: every document of a source and where it stands, with the provider's reason (yourphr#776). */
+  async debugDocuments(ctx: ApiContext, publicId: string): Promise<DocumentStatus[] | undefined> {
+    if (this.options.debugProbes?.() !== true) throw new ApiError(404, 'source probes are off (yourphr.debug.source-probe.enabled)');
+    if (!ctx.can('admin-read')) throw new ApiError(403, 'admin role required');
+    const s = await this.get(ctx, publicId);
+    return s ? [...(await this.provider.documentStatuses(s.id)).values()] : undefined;
   }
 
   /** Where a source's documents stand (yourphr#776) — counts by state, for the source page. */
@@ -1324,4 +1364,21 @@ export class SourcesManager extends BaseManager {
   }
 
   async restore(): Promise<void> { /* restored with the app database */ }
+}
+
+/**
+ * Where a debug probe may go (yourphr#280): a path under the source's FHIR base, or an absolute URL
+ * under it. A leading slash, a scheme on another host, or a `..` segment is refused (undefined), so
+ * the source's token is only ever sent where the source's own reads already go.
+ */
+export function probeUrl(fhirBaseUrl: string, target: string): string | undefined {
+  const base = fhirBaseUrl.replace(/\/+$/, '');
+  const t = target.trim();
+  if (t === '') return undefined;
+  const url = /^https?:\/\//i.test(t) ? t : t.startsWith('/') ? undefined : `${base}/${t}`;
+  if (!url) return undefined;
+  const path = url.split(/[?#]/, 1)[0] ?? '';
+  if (!(path === base || path.startsWith(`${base}/`))) return undefined;
+  if (path.split('/').some((seg) => seg === '..' || seg === '.')) return undefined;
+  return url;
 }

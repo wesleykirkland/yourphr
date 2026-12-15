@@ -164,10 +164,11 @@ export class SmartSourceClientProvider extends BaseSourceClientProvider {
     return { received: one.received, created: one.created, updated: one.updated, unchanged: one.unchanged, pages: one.pages };
   }
 
-  override async probe(source: ConnectedSource, accessToken: string, pathAndQuery: string): Promise<{ status: number; body: string }> {
+  override async probe(_source: ConnectedSource, accessToken: string, url: string, accept = 'application/fhir+json'): Promise<{ status: number; contentType: string; body: Buffer }> {
     const http = new OutboundHttp({ policy: this.options.policy, transport: this.options.transport });
-    const r = await http.get(`${source.fhirBaseUrl}/${pathAndQuery}`, { headers: { authorization: `Bearer ${accessToken}`, accept: 'application/fhir+json' } });
-    return { status: r.status, body: r.body.toString('utf8') };
+    const r = await http.get(url, { headers: { authorization: `Bearer ${accessToken}`, accept } });
+    const type = r.headers['content-type'];
+    return { status: r.status, contentType: (Array.isArray(type) ? type[0] : type) ?? '', body: r.body };
   }
 
   async fetchDocument(_source: ConnectedSource, accessToken: string, ref: AttachmentRef, maxBytes: number): Promise<Binary> {

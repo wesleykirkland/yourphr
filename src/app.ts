@@ -725,6 +725,7 @@ export async function openStores(dataDir: string, env: Record<string, string | u
     log: (line) => appLog.info(line),
     debug: (line) => appLog.debug(line),
     debugEnabled: () => appLog.currentLevel() === 'debug',
+    debugProbes: () => config.getBool('yourphr.debug.source-probe.enabled'),
     converters: [cdaConverter, documentConverter],
   }));
   // 8. Catalog (yourphr#613): what the instance can connect to; connects through Sources and the same client.
